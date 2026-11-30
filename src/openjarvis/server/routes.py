@@ -1192,6 +1192,7 @@ async def list_models(request: Request) -> ModelListResponse:
         if not is_cloud_model(m)
         or _engine_key_for_model(engine, m) in ("litellm", "nim")
         or _local_engine_advertises(engine, m, known_models=known_models)
+        or m == getattr(request.app.state, "model", "")
     ]
     if not model_ids:
         model_ids = await list_local_models()
