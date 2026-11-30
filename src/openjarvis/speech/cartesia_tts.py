@@ -51,7 +51,10 @@ def _cartesia_synthesize(
             "output_format": {
                 "container": output_format,
                 "sample_rate": 24000,
-                "encoding": "mp3" if output_format == "mp3" else "pcm_f32le",
+                # pcm_s16le, not pcm_f32le: iOS Safari's <audio> element
+                # handles float WAV unreliably (playback stops early /
+                # sounds distorted); 16-bit PCM WAV plays everywhere.
+                "encoding": "mp3" if output_format == "mp3" else "pcm_s16le",
             },
             "language": language,
             **({"generation_config": {"speed": speed}} if speed != 1.0 else {}),
