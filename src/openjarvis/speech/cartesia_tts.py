@@ -58,7 +58,11 @@ def _cartesia_synthesize(
         },
         timeout=120.0,
     )
-    resp.raise_for_status()
+    if resp.status_code >= 400:
+        raise RuntimeError(
+            f"Cartesia request failed (HTTP {resp.status_code}): "
+            f"{resp.text[:500]}"
+        )
     return resp.content
 
 
