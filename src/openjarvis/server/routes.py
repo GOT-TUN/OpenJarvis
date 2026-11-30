@@ -1201,6 +1201,11 @@ async def list_models(request: Request) -> ModelListResponse:
     # memory/retrieval via the embedder path; putting them in /v1/models made
     # the UI auto-select nomic-embed-text and fail every generation with 400.
     model_ids = [m for m in model_ids if not is_embed_only_model(m)]
+        # Always list the server's configured model, even when the engine's
+        # registry does not know it yet (e.g. newly released cloud models).
+        _configured_model = getattr(request.app.state, "model", "")
+    if _configured_model and _configured_model not in model_ids:
+        model_ids.append(_configured_model)
 
     # Put the server's configured model first. The web UI auto-selects
     # chatModels[0] when it has no stored preference, so without this the
