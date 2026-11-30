@@ -8,7 +8,7 @@ services:
     region: oregon
     dockerfilePath: ./deploy/docker/Dockerfile
     dockerContext: .
-    dockerCommand: jarvis serve --host 0.0.0.0 --port 10000 --engine cloud --model gemini-3-flash-preview
+    dockerCommand: jarvis serve --host 0.0.0.0 --port 10000 --engine cloud --model gemini-3.1-flash-lite
     healthCheckPath: /health
     autoDeploy: true
     envVars:
