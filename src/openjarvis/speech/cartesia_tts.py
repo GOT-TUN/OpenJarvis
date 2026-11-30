@@ -91,9 +91,14 @@ class CartesiaTTSBackend(TTSBackend):
         if not self._api_key:
             raise RuntimeError("CARTESIA_API_KEY not set")
 
-        # Default to "British Butler" voice — warm, authoritative, Jarvis-like
+        # Default to "Kosuke" — a calm Japanese male voice. The previous
+        # hardcoded default ("British Butler", a0e99841-...) no longer
+        # exists on Cartesia (the API answers 404 "Voice not found").
+        # CARTESIA_VOICE_ID overrides the default without a code change.
         if not voice_id:
-            voice_id = "a0e99841-438c-4a64-b679-ae501e7d6091"
+            voice_id = os.environ.get("CARTESIA_VOICE_ID", "") or (
+                "ea4134d4-8cc7-413f-8035-2a4c1c588d73"
+            )
 
         audio = _cartesia_synthesize(
             self._api_key,
