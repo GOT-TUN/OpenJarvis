@@ -21,7 +21,7 @@ class DeepgramSpeechBackend(SpeechBackend):
     backend_id = "deepgram"
 
     def __init__(self, api_key: Optional[str] = None) -> None:
-        self._api_key = api_key or os.environ.get("DEEPGRAM_API_KEY", "")
+        self._api_key = (api_key or os.environ.get("DEEPGRAM_API_KEY", "")).strip()
         self._client = None
         if self._api_key and DeepgramClient is not None:
             self._client = DeepgramClient(api_key=self._api_key)
