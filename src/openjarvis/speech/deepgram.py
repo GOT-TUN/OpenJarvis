@@ -9,10 +9,9 @@ from openjarvis.core.registry import SpeechRegistry
 from openjarvis.speech._stubs import SpeechBackend, TranscriptionResult
 
 try:
-    from deepgram import DeepgramClient, PrerecordedOptions
+    from deepgram import DeepgramClient
 except ImportError:
     DeepgramClient = None  # type: ignore[assignment, misc]
-    PrerecordedOptions = None  # type: ignore[assignment, misc]
 
 
 @SpeechRegistry.register("deepgram")
@@ -25,7 +24,7 @@ class DeepgramSpeechBackend(SpeechBackend):
         self._api_key = api_key or os.environ.get("DEEPGRAM_API_KEY", "")
         self._client = None
         if self._api_key and DeepgramClient is not None:
-            self._client = DeepgramClient(self._api_key)
+            self._client = DeepgramClient(api_key=self._api_key)
 
     def transcribe(
         self,
@@ -39,32 +38,15 @@ class DeepgramSpeechBackend(SpeechBackend):
         if self._client is None:
             raise RuntimeError("Deepgram client not initialized (missing API key?)")
 
-        mime_map = {
-            "wav": "audio/wav",
-            "mp3": "audio/mpeg",
-            "ogg": "audio/ogg",
-            "flac": "audio/flac",
-            "webm": "audio/webm",
-            "m4a": "audio/mp4",
-        }
-        mime_type = mime_map.get(format, "audio/wav")
-
-        options_kwargs: dict = {"model": "nova-2", "smart_format": True}
+        options: dict = {"model": "nova-2", "smart_format": True}
         if language:
-            options_kwargs["language"] = language
+            options["language"] = language
         else:
-            options_kwargs["detect_language"] = True
+            options["detect_language"] = True
 
-        payload = {"buffer": audio, "mimetype": mime_type}
-
-        if PrerecordedOptions is not None:
-            options = PrerecordedOptions(**options_kwargs)
-        else:
-            options = options_kwargs
-
-        response = self._client.listen.rest.v("1").transcribe_file(
-            payload,
-            options,
+        response = self._client.listen.v1.media.transcribe_file(
+            request=audio,
+            **options,
         )
 
         # Extract transcript from response
