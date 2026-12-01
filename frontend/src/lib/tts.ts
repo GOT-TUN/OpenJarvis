@@ -138,6 +138,13 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
       if (mine !== token) return;
       if (err instanceof DOMException && err.name === 'AbortError') return;
       teardown();
+      // Autoplay policies (notably iOS) reject play() until the user has
+      // interacted with playback. That is expected behaviour, not an error
+      // worth surfacing as a red alert under the message.
+      if (err instanceof DOMException && err.name === 'NotAllowedError') {
+        set({ state: 'idle', speakingId: null });
+        return;
+      }
       set({
         state: 'idle',
         speakingId: null,
