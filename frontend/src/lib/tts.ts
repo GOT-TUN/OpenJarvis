@@ -35,6 +35,43 @@ let objectUrl: string | null = null;
 let controller: AbortController | null = null;
 let token = 0;
 let healthProbe: Promise<void> | null = null;
+/** Resolves the current chunk's playback wait, so stop()/teardown unblocks it. */
+let playSettle: (() => void) | null = null;
+
+/**
+ * Long replies are synthesized in sentence-sized chunks and played back in
+ * sequence. A single request for a whole long reply is fragile: the speech
+ * API caps request size, and one long generation can fail or time out where
+ * several short ones succeed. Chunking also lets the first sentence start
+ * speaking while the rest is still being synthesized.
+ */
+const MAX_CHUNK_CHARS = 400;
+
+function splitSpeakableChunks(text: string, maxChars: number = MAX_CHUNK_CHARS): string[] {
+  if (text.length <= maxChars) return [text];
+  const segments = text.match(/[^。！？.!?]+(?:[。！？.!?]+["'」』）)]*)?/g) ?? [text];
+  const chunks: string[] = [];
+  let current = '';
+  const push = () => {
+    if (current) {
+      chunks.push(current);
+      current = '';
+    }
+  };
+  for (const raw of segments) {
+    let segment = raw.trim();
+    if (!segment) continue;
+    while (segment.length > maxChars) {
+      push();
+      chunks.push(segment.slice(0, maxChars));
+      segment = segment.slice(maxChars);
+    }
+    if (current && current.length + segment.length > maxChars) push();
+    current += current && !/[。！？.!?\s]$/.test(current) ? ` ${segment}` : segment;
+  }
+  push();
+  return chunks.length ? chunks : [text];
+}
 
 /** Only a stream ending in the active conversation may trigger autoplay. */
 export function shouldAutoplayFinishedReply(
@@ -71,6 +108,11 @@ function teardown(): void {
   if (controller) {
     controller.abort();
     controller = null;
+  }
+  if (playSettle) {
+    const settle = playSettle;
+    playSettle = null;
+    settle();
   }
 }
 
@@ -113,27 +155,61 @@ export const useTtsStore = create<TtsStore>((set, get) => ({
     controller = ac;
 
     try {
-      const blob = await synthesizeSpeech(trimmed, { signal: ac.signal });
-      if (mine !== token) return;
+      const chunks = splitSpeakableChunks(trimmed);
+      let pending: Promise<Blob> = synthesizeSpeech(chunks[0], { signal: ac.signal });
 
-      const url = URL.createObjectURL(blob);
-      objectUrl = url;
-      const el = new Audio(url);
-      audio = el;
-
-      el.onended = () => {
+      for (let i = 0; i < chunks.length; i += 1) {
+        const blob = await pending;
         if (mine !== token) return;
-        teardown();
-        set({ state: 'idle', speakingId: null });
-      };
-      el.onerror = () => {
-        if (mine !== token) return;
-        teardown();
-        set({ state: 'idle', speakingId: null, error: 'Playback failed', errorId: id });
-      };
 
-      await el.play();
-      if (mine === token) set({ state: 'speaking', speakingId: id });
+        // Prefetch the next chunk while this one plays.
+        if (i + 1 < chunks.length) {
+          pending = synthesizeSpeech(chunks[i + 1], { signal: ac.signal });
+          // If this utterance is superseded before the prefetch is awaited,
+          // its rejection must not surface as unhandled.
+          pending.catch(() => {});
+        }
+
+        const url = URL.createObjectURL(blob);
+        objectUrl = url;
+        const el = new Audio(url);
+        audio = el;
+
+        let chunkError: unknown = null;
+        await new Promise<void>((resolve) => {
+          playSettle = resolve;
+          el.onended = () => resolve();
+          el.onerror = () => {
+            chunkError = new Error('Playback failed');
+            resolve();
+          };
+          el.play().then(
+            () => {
+              if (mine === token) set({ state: 'speaking', speakingId: id });
+            },
+            (playErr: unknown) => {
+              chunkError = playErr;
+              resolve();
+            },
+          );
+        });
+        playSettle = null;
+        if (mine !== token) return;
+
+        // Release this chunk's element without aborting the controller:
+        // the prefetched synthesis for the next chunk is still using it.
+        el.onended = null;
+        el.onerror = null;
+        el.pause();
+        if (audio === el) audio = null;
+        URL.revokeObjectURL(url);
+        if (objectUrl === url) objectUrl = null;
+
+        if (chunkError) throw chunkError;
+      }
+
+      teardown();
+      set({ state: 'idle', speakingId: null });
     } catch (err) {
       if (mine !== token) return;
       if (err instanceof DOMException && err.name === 'AbortError') return;
