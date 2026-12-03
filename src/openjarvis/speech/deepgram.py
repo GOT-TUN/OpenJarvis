@@ -38,14 +38,37 @@ class DeepgramSpeechBackend(SpeechBackend):
         if self._client is None:
             raise RuntimeError("Deepgram client not initialized (missing API key?)")
 
-        options: dict = {"model": "nova-2", "smart_format": True}
+        options: dict = {"model": "nova-3", "smart_format": True}
+        keyterms = [
+            "ジャービス",
+            "テリー",
+            "テリア",
+            "シマまる",
+            "Muse",
+            "OpenJarvis",
+            "モンスト",
+            "モンスターストライク",
+            "iPhone",
+            "LINEスタンプ",
+            "楽天",
+            "天気",
+            "柏",
+        ]
+        request_options = None
         if language:
             options["language"] = language
         else:
-            options["detect_language"] = True
+            options["language"] = "multi"
+            # SDK 6.0.1 has no language_hint kwarg; pass it as an
+            # additional query parameter instead.
+            request_options = {
+                "additional_query_parameters": {"language_hint": ["ja"]}
+            }
+        options["keyterm"] = keyterms
 
         response = self._client.listen.v1.media.transcribe_file(
             request=audio,
+            request_options=request_options,
             **options,
         )
 
