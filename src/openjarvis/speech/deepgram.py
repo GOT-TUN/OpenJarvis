@@ -58,12 +58,11 @@ class DeepgramSpeechBackend(SpeechBackend):
         if language:
             options["language"] = language
         else:
-            options["language"] = "multi"
-            # SDK 6.0.1 has no language_hint kwarg; pass it as an
-            # additional query parameter instead.
-            request_options = {
-                "additional_query_parameters": {"language_hint": ["ja"]}
-            }
+            # Default to Japanese: the "multi" multilingual mode kept
+            # mis-detecting the user's Japanese speech as English, even
+            # with a language_hint. Monolingual ja mode is reliable for
+            # this user, who speaks Japanese.
+            options["language"] = "ja"
         options["keyterm"] = keyterms
 
         response = self._client.listen.v1.media.transcribe_file(
