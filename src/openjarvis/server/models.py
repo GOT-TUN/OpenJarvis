@@ -19,6 +19,10 @@ class ChatMessage(BaseModel):
     name: Optional[str] = None
     tool_calls: Optional[List[Dict[str, Any]]] = None
     tool_call_id: Optional[str] = None
+    # Optional images attached to this message for vision-capable models:
+    # base64 strings, either raw or as data: URLs. None/empty for
+    # text-only messages (the common case; behaviour is unchanged then).
+    images: Optional[List[str]] = None
 
 
 class ChatCompletionRequest(BaseModel):

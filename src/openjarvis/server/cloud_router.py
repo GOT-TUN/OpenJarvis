@@ -142,6 +142,23 @@ def _to_anthropic_msgs(
     return system_text, chat
 
 
+def _parse_image_entry(image: str) -> tuple[str, str]:
+    """Split an image entry into (mime_type, base64 data).
+
+    Accepts data: URLs (``data:image/png;base64,....``) and raw base64
+    (mime defaults to image/jpeg). Returns ("", "") for empty input.
+    """
+    data = (image or "").strip()
+    if not data:
+        return "", ""
+    if data.startswith("data:"):
+        header, _, payload = data.partition(",")
+        if payload:
+            mime = header[5:].split(";")[0].strip()
+            return (mime if mime.startswith("image/") else "image/jpeg"), payload
+    return "image/jpeg", data
+
+
 def _to_google_contents(messages: Sequence[Message]) -> list[dict[str, Any]]:
     """Convert to Google Gemini content format."""
     contents = []
@@ -155,7 +172,14 @@ def _to_google_contents(messages: Sequence[Message]) -> list[dict[str, Any]]:
         elif role == "assistant":
             contents.append({"role": "model", "parts": [{"text": m.content or ""}]})
         else:
-            contents.append({"role": "user", "parts": [{"text": m.content or ""}]})
+            parts: list[dict[str, Any]] = [{"text": m.content or ""}]
+            for img in getattr(m, "images", None) or []:
+                mime, data = _parse_image_entry(img)
+                if data:
+                    parts.append(
+                        {"inlineData": {"mimeType": mime, "data": data}}
+                    )
+            contents.append({"role": "user", "parts": parts})
     return contents
 
 

@@ -53,6 +53,7 @@ def _to_messages(chat_messages) -> list[Message]:
                 ]
                 or None,
                 tool_call_id=m.tool_call_id,
+                images=list(m.images) if getattr(m, "images", None) else None,
             )
         )
     return messages
@@ -232,6 +233,9 @@ async def chat_completions(request_body: ChatCompletionRequest, request: Request
                             ]
                             or None,
                             tool_call_id=getattr(msg, "tool_call_id", None),
+                            images=list(msg.images)
+                            if getattr(msg, "images", None)
+                            else None,
                         )
                     )
                 request_body.messages = new_msgs
@@ -675,6 +679,12 @@ def _handle_agent(
 
     # Last message is the input
     input_text = req.messages[-1].content if req.messages else ""
+
+    # Carry images attached to the input message through to the user
+    # message the agent builds for this run (BaseAgent._build_messages
+    # picks them up from context metadata).
+    if req.messages and getattr(req.messages[-1], "images", None):
+        ctx.metadata["images"] = list(req.messages[-1].images)
 
     # Override agent model for this request if the caller specified one.
     # Locked for the full override-run-restore cycle (#759): only the

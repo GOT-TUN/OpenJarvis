@@ -266,7 +266,15 @@ class BaseAgent(ABC):
             )
         if context_messages:
             messages.extend(context_messages)
-        messages.append(Message(role=Role.USER, content=input))
+        user_message = Message(role=Role.USER, content=input)
+        # Images attached to the incoming request travel via context
+        # metadata (set by the HTTP layer) so vision-capable models
+        # receive them together with the user's latest message.
+        if context is not None:
+            attached = context.metadata.get("images")
+            if attached:
+                user_message.images = list(attached)
+        messages.append(user_message)
         return messages
 
     def _generate(self, messages: list[Message], **extra_kwargs: Any) -> dict:
