@@ -3,8 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 import logging
+import random
 import threading
+import urllib.parse
 import uuid
 import weakref
 from dataclasses import replace
@@ -24,6 +27,7 @@ from openjarvis.server.models import (
     ChoiceMessage,
     ComplexityInfo,
     DeltaMessage,
+    ImageGenerateRequest,
     ModelListResponse,
     ModelObject,
     StreamChoice,
@@ -1177,6 +1181,107 @@ async def _handle_stream(
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
     )
+
+
+_IMAGE_TRANSLATE_INSTRUCTION = (
+    "Translate this image request into a vivid English image-generation "
+    "prompt, reply with the prompt only"
+)
+
+
+def _translate_image_prompt(app_state, prompt: str) -> str | None:
+    """Translate/expand an image request into an English prompt via the
+    server's chat model. Returns None on any failure so the caller can
+    fall back to the raw prompt — translation is best-effort polish,
+    never a hard dependency of image generation."""
+    try:
+        engine = getattr(app_state, "engine", None)
+        if engine is None:
+            return None
+        model = getattr(app_state, "model", None) or "gemini-3.1-flash-lite"
+        result = engine.generate(
+            [
+                Message(role=Role.SYSTEM, content=_IMAGE_TRANSLATE_INSTRUCTION),
+                Message(role=Role.USER, content=prompt),
+            ],
+            model=model,
+            temperature=0.4,
+            max_tokens=300,
+        )
+        text = (result.get("content") or "").strip().strip('"').strip()
+        # A translation is one short paragraph; anything else (empty,
+        # rambling, an error string) is not usable as a prompt.
+        if not text or len(text) > 1000 or "\n\n" in text:
+            return None
+        return " ".join(text.split())
+    except Exception:
+        logging.getLogger("openjarvis.server").debug(
+            "Image prompt translation failed; using raw prompt", exc_info=True
+        )
+        return None
+
+
+def _fetch_pollinations_image(prompt_en: str, width: int, height: int) -> bytes:
+    """Fetch one generated JPEG from Pollinations (free, no API key)."""
+    import httpx
+
+    encoded = urllib.parse.quote(prompt_en, safe="")
+    url = (
+        f"https://image.pollinations.ai/prompt/{encoded}"
+        f"?width={width}&height={height}&nologo=true&seed={random.randint(1, 999_999_999)}"
+    )
+    with httpx.Client(
+        timeout=90.0,
+        follow_redirects=True,
+        headers={"User-Agent": "OpenJarvis/1.0 (image generation)"},
+    ) as client:
+        resp = client.get(url)
+        resp.raise_for_status()
+    content = resp.content
+    if not content or not (
+        content.startswith(b"\xff\xd8") or content.startswith(b"\x89PNG")
+    ):
+        raise ValueError("Pollinations returned a non-image response")
+    return content
+
+
+@router.post("/v1/images/generate")
+async def generate_image(req: ImageGenerateRequest, request: Request):
+    """Generate an image from a text prompt via Pollinations (free tier).
+
+    The prompt (any language) is first translated/expanded into an
+    English image-generation prompt with the server's chat model; if
+    that fails the raw prompt is used as-is.
+    """
+    prompt = (req.prompt or "").strip()
+    if not prompt:
+        raise HTTPException(status_code=400, detail="prompt is required")
+    width = min(max(int(req.width or 1024), 256), 2048)
+    height = min(max(int(req.height or 1024), 256), 2048)
+
+    prompt_en = await asyncio.to_thread(
+        _translate_image_prompt, request.app.state, prompt
+    )
+    if not prompt_en:
+        prompt_en = prompt
+
+    try:
+        image_bytes = await asyncio.to_thread(
+            _fetch_pollinations_image, prompt_en, width, height
+        )
+    except Exception:
+        logging.getLogger("openjarvis.server").exception(
+            "Image generation failed"
+        )
+        raise HTTPException(
+            status_code=502, detail="Image generation failed"
+        ) from None
+
+    mime = "image/png" if image_bytes.startswith(b"\x89PNG") else "image/jpeg"
+    return {
+        "image": f"data:{mime};base64,{base64.b64encode(image_bytes).decode()}",
+        "prompt_en": prompt_en,
+    }
 
 
 @router.get("/v1/models")

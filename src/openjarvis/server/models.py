@@ -34,6 +34,12 @@ class ChatCompletionRequest(BaseModel):
     tools: Optional[List[Dict[str, Any]]] = None
 
 
+class ImageGenerateRequest(BaseModel):
+    prompt: str
+    width: int = 1024
+    height: int = 1024
+
+
 # ---------------------------------------------------------------------------
 # Response models
 # ---------------------------------------------------------------------------
