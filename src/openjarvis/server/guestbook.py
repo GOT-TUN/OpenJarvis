@@ -124,24 +124,33 @@ def clear_entries() -> None:
         _save_locked()
 
 
-class GuestbookCORSMiddleware:
-    """Allow any origin to call the public guestbook endpoints.
+def _is_public_room_path(path: str) -> bool:
+    """Paths served to arbitrary public pages (guestbook + visitors)."""
+    return (
+        path in ("/v1/guestbook", "/v1/guestbook/clear", "/v1/visitors")
+        or path.startswith("/v1/visitors/")
+    )
 
-    The app-wide ``CORSMiddleware`` is pinned to the configured frontend
+
+class GuestbookCORSMiddleware:
+    """Allow any origin to call the public room endpoints.
+
+    Covers the guestbook and the visitor-character endpoints. The
+    app-wide ``CORSMiddleware`` is pinned to the configured frontend
     origins, which cannot cover arbitrary public pages embedding the
-    guestbook. This middleware is registered after (outside) it: it
-    answers guestbook preflights itself and stamps
-    ``Access-Control-Allow-Origin: *`` on guestbook responses. It never
+    room. This middleware is registered after (outside) it: it answers
+    preflights for these paths itself and stamps
+    ``Access-Control-Allow-Origin: *`` on their responses. It never
     touches other paths.
     """
-
-    _PATHS = ("/v1/guestbook", "/v1/guestbook/clear")
 
     def __init__(self, app) -> None:  # noqa: ANN001
         self.app = app
 
     async def __call__(self, scope, receive, send) -> None:  # noqa: ANN001
-        if scope.get("type") != "http" or scope.get("path") not in self._PATHS:
+        if scope.get("type") != "http" or not _is_public_room_path(
+            scope.get("path", "")
+        ):
             await self.app(scope, receive, send)
             return
         headers = {
@@ -160,7 +169,7 @@ class GuestbookCORSMiddleware:
                         (b"access-control-allow-origin", b"*"),
                         (
                             b"access-control-allow-methods",
-                            b"GET, POST, OPTIONS",
+                            b"GET, POST, DELETE, OPTIONS",
                         ),
                         (
                             b"access-control-allow-headers",

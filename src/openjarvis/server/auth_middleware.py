@@ -31,9 +31,10 @@ class AuthMiddleware(BaseHTTPMiddleware):
     """Validates ``Authorization: Bearer <key>`` on ``/v1/*`` and ``/api/*`` routes.
 
     Webhook routes and health checks are exempt — they use
-    per-channel signature verification instead. The public guestbook
-    collection (``GET``/``POST /v1/guestbook``) is exempt as well; its
-    ``/clear`` sub-path is not.
+    per-channel signature verification instead. The public room
+    endpoints (``GET``/``POST /v1/guestbook``, ``GET``/``POST
+    /v1/visitors`` and ``GET /v1/visitors/{id}/image``) are exempt as
+    well; their ``/clear`` sub-paths and visitor deletion are not.
     """
 
     def __init__(self, app, api_key: str = "") -> None:  # noqa: ANN001
@@ -48,7 +49,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         # preflight is identified by both headers required by the CORS protocol.
         if self._is_cors_preflight(request):
             return await call_next(request)
-        if self._is_public_guestbook(request):
+        if self._is_public_room_request(request):
             return await call_next(request)
         if self._api_key and self._requires_auth(request.url.path):
             auth = request.headers.get("Authorization", "")
@@ -67,16 +68,22 @@ class AuthMiddleware(BaseHTTPMiddleware):
         return await call_next(request)
 
     @staticmethod
-    def _is_public_guestbook(request: Request) -> bool:
-        """The Terry's Room guestbook collection is public by design.
+    def _is_public_room_request(request: Request) -> bool:
+        """The Terry's Room guestbook and visitor endpoints are public.
 
-        Only the exact collection path is exempt, and only for GET and
-        POST. ``/v1/guestbook/clear`` is a different path and stays
-        behind the API key like every other ``/v1`` route.
+        Only the exact collection paths are exempt, and only for GET
+        and POST, plus the visitor image download (GET). The ``/clear``
+        sub-paths and ``DELETE /v1/visitors/{id}`` stay behind the API
+        key like every other ``/v1`` route.
         """
-        return request.url.path == "/v1/guestbook" and request.method in (
-            "GET",
-            "POST",
+        path = request.url.path
+        method = request.method
+        if path in ("/v1/guestbook", "/v1/visitors"):
+            return method in ("GET", "POST")
+        return (
+            method == "GET"
+            and path.startswith("/v1/visitors/")
+            and path.endswith("/image")
         )
 
     @staticmethod

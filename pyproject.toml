@@ -99,6 +99,8 @@ server = [
     "uvicorn>=0.30",
     "pydantic>=2.0",
     "python-multipart>=0.0.9",
+    # Visitor-character image uploads (resize to <=512px, PNG storage).
+    "pillow>=10",
 ]
 desktop = [
     "fastapi>=0.110",

@@ -45,6 +45,11 @@ class GuestbookPostRequest(BaseModel):
     message: str
 
 
+class VisitorPostRequest(BaseModel):
+    name: str
+    image: str
+
+
 # ---------------------------------------------------------------------------
 # Response models
 # ---------------------------------------------------------------------------

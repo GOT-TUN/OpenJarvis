@@ -29,6 +29,7 @@ from openjarvis.server.models import (
     DeltaMessage,
     GuestbookPostRequest,
     ImageGenerateRequest,
+    VisitorPostRequest,
     ModelListResponse,
     ModelObject,
     StreamChoice,
@@ -1294,8 +1295,8 @@ async def generate_image(req: ImageGenerateRequest, request: Request):
 # ---------------------------------------------------------------------------
 
 
-def _guestbook_client_id(request: Request) -> str:
-    """Best-effort client identity for guestbook rate limiting.
+def _rate_limit_client_id(request: Request) -> str:
+    """Best-effort client identity for public-endpoint rate limiting.
 
     Behind a proxy (e.g. Render) every request shares the proxy's
     address, so prefer the first X-Forwarded-For hop when present.
@@ -1332,7 +1333,7 @@ async def guestbook_add(req: GuestbookPostRequest, request: Request):
             status_code=400,
             detail=f"message must be {MAX_MESSAGE_LENGTH} characters or fewer",
         )
-    entry = add_entry(name, message, _guestbook_client_id(request))
+    entry = add_entry(name, message, _rate_limit_client_id(request))
     if entry is None:
         raise HTTPException(
             status_code=429,
@@ -1355,6 +1356,92 @@ async def guestbook_clear():
     from openjarvis.server.guestbook import clear_entries
 
     clear_entries()
+    return {"status": "ok"}
+
+
+# ---------------------------------------------------------------------------
+# Visitor characters (Terry's Room guests). Uploads, the list and image
+# downloads are unauthenticated — AuthMiddleware exempts those exact
+# paths — while deletion and /clear stay behind the server API key.
+# Validation, resizing and storage live in openjarvis.server.visitors.
+# ---------------------------------------------------------------------------
+
+
+@router.post("/v1/visitors")
+async def visitors_add(req: VisitorPostRequest, request: Request):
+    """Upload a visitor character image (no auth required)."""
+    from openjarvis.server.guestbook import MAX_NAME_LENGTH, strip_html
+    from openjarvis.server.visitors import (
+        VisitorImageError,
+        claim_post_slot,
+        decode_and_resize,
+        save_visitor,
+    )
+
+    name = strip_html(req.name or "")
+    if not name:
+        raise HTTPException(status_code=400, detail="name is required")
+    if len(name) > MAX_NAME_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"name must be {MAX_NAME_LENGTH} characters or fewer",
+        )
+    try:
+        png_bytes = await asyncio.to_thread(decode_and_resize, req.image or "")
+    except VisitorImageError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    if not claim_post_slot(_rate_limit_client_id(request)):
+        raise HTTPException(
+            status_code=429,
+            detail="Please wait a minute between uploads",
+        )
+    entry = save_visitor(name, png_bytes)
+    return {**entry, "image_url": f"/v1/visitors/{entry['id']}/image"}
+
+
+@router.get("/v1/visitors")
+async def visitors_list(limit: int = 8):
+    """List visitor characters, newest first (no auth required)."""
+    from openjarvis.server.visitors import list_visitors
+
+    visitors = list_visitors(max(1, min(int(limit), 8)))
+    return {
+        "visitors": [
+            {**v, "image_url": f"/v1/visitors/{v['id']}/image"}
+            for v in visitors
+        ]
+    }
+
+
+@router.get("/v1/visitors/{visitor_id}/image")
+async def visitors_image(visitor_id: str):
+    """Serve a visitor's stored image as PNG (no auth required)."""
+    from fastapi.responses import Response
+
+    from openjarvis.server.visitors import get_image
+
+    data = await asyncio.to_thread(get_image, visitor_id)
+    if data is None:
+        raise HTTPException(status_code=404, detail="visitor not found")
+    return Response(content=data, media_type="image/png")
+
+
+@router.delete("/v1/visitors/{visitor_id}")
+async def visitors_delete(visitor_id: str):
+    """Delete one visitor (API key enforced by AuthMiddleware)."""
+    from openjarvis.server.visitors import delete_visitor
+
+    if not delete_visitor(visitor_id):
+        raise HTTPException(status_code=404, detail="visitor not found")
+    return {"status": "ok"}
+
+
+@router.post("/v1/visitors/clear")
+async def visitors_clear():
+    """Delete all visitors (API key enforced by AuthMiddleware)."""
+    from openjarvis.server.visitors import clear_visitors
+
+    clear_visitors()
     return {"status": "ok"}
 
 
