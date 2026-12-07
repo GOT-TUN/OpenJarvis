@@ -50,6 +50,11 @@ class VisitorPostRequest(BaseModel):
     image: str
 
 
+class RoomChatPostRequest(BaseModel):
+    name: str
+    message: str
+
+
 # ---------------------------------------------------------------------------
 # Response models
 # ---------------------------------------------------------------------------

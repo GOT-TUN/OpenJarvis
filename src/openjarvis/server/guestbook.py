@@ -125,9 +125,17 @@ def clear_entries() -> None:
 
 
 def _is_public_room_path(path: str) -> bool:
-    """Paths served to arbitrary public pages (guestbook + visitors)."""
+    """Paths served to arbitrary public pages (guestbook + visitors +
+    room chat)."""
     return (
-        path in ("/v1/guestbook", "/v1/guestbook/clear", "/v1/visitors")
+        path
+        in (
+            "/v1/guestbook",
+            "/v1/guestbook/clear",
+            "/v1/visitors",
+            "/v1/room-chat",
+            "/v1/room-chat/clear",
+        )
         or path.startswith("/v1/visitors/")
     )
 
@@ -135,7 +143,8 @@ def _is_public_room_path(path: str) -> bool:
 class GuestbookCORSMiddleware:
     """Allow any origin to call the public room endpoints.
 
-    Covers the guestbook and the visitor-character endpoints. The
+    Covers the guestbook, the visitor-character endpoints and the
+    room chat. The
     app-wide ``CORSMiddleware`` is pinned to the configured frontend
     origins, which cannot cover arbitrary public pages embedding the
     room. This middleware is registered after (outside) it: it answers

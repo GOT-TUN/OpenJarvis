@@ -29,6 +29,7 @@ from openjarvis.server.models import (
     DeltaMessage,
     GuestbookPostRequest,
     ImageGenerateRequest,
+    RoomChatPostRequest,
     VisitorPostRequest,
     ModelListResponse,
     ModelObject,
@@ -1442,6 +1443,163 @@ async def visitors_clear():
     from openjarvis.server.visitors import clear_visitors
 
     clear_visitors()
+    return {"status": "ok"}
+
+
+# ---------------------------------------------------------------------------
+# Room chat (Terry's Room conversation log). Reads and writes are
+# unauthenticated — AuthMiddleware exempts the exact collection path —
+# while /clear stays behind the server API key. Storage, sanitising,
+# rate limiting and the canned fallback lines live in
+# openjarvis.server.roomchat; Terry's replies are generated here with
+# the server's chat engine.
+# ---------------------------------------------------------------------------
+
+_TERRY_SYSTEM_PROMPT = (
+    "You are Terry （テリー), a cheerful rainbow wolf who hosts a cozy "
+    "little 3D room called Terry's Room. A guest has come to visit and "
+    "is chatting with you in your room. Reply as Terry: bright, warm "
+    "and friendly, and SHORT — one or two sentences only. Always reply "
+    "in the same language the guest used (Japanese guests get "
+    "Japanese, English guests get English). No markdown, no quotation "
+    "marks around your reply, at most one emoji."
+)
+
+_TERRY_REPLY_TIMEOUT_SECONDS = 40.0
+
+
+def _generate_terry_reply(app_state, name: str, message: str, history) -> str | None:  # noqa: ANN001, ANN202
+    """Generate one short Terry reply via the server's chat model.
+
+    Returns None on any failure so the caller can fall back to a
+    canned greeting — a guest post must never fail because the model
+    did. Mirrors :func:`_translate_image_prompt`'s best-effort style.
+    """
+    try:
+        engine = getattr(app_state, "engine", None)
+        if engine is None:
+            return None
+        model = getattr(app_state, "model", None) or "gemini-3.1-flash-lite"
+        history_lines = "\n".join(
+            f"{e.get('name', '')}: {e.get('message', '')}" for e in history
+        )
+        user_content = (
+            "Recent conversation in your room:\n"
+            f"{history_lines}\n\n"
+            f"The last line is the newest message, from {name}. "
+            "Reply to it as Terry."
+        )
+        result = engine.generate(
+            [
+                Message(role=Role.SYSTEM, content=_TERRY_SYSTEM_PROMPT),
+                Message(role=Role.USER, content=user_content),
+            ],
+            model=model,
+            temperature=0.8,
+            max_tokens=150,
+        )
+        from openjarvis.server.guestbook import strip_html
+
+        text = strip_html(result.get("content") or "")
+        text = " ".join(text.split()).strip().strip('"').strip()
+        if not text:
+            return None
+        if len(text) > 200:
+            # Keep the reply to a short greeting: cut at the last
+            # sentence end within the cap when there is one.
+            cut = text[:200]
+            for ender in ("。", "！", "？", ". ", "! ", "? "):
+                idx = cut.rfind(ender)
+                if idx >= 40:
+                    cut = cut[: idx + len(ender)].rstrip()
+                    break
+            text = cut
+        return text
+    except Exception:
+        logging.getLogger("openjarvis.server").debug(
+            "Terry reply generation failed; using fallback", exc_info=True
+        )
+        return None
+
+
+@router.post("/v1/room-chat")
+async def room_chat_add(req: RoomChatPostRequest, request: Request):
+    """Post a room-chat message (no auth required).
+
+    Terry answers each guest post with exactly one reply entry of his
+    own; if the model is unavailable a canned greeting is used, so the
+    post itself never fails for model reasons.
+    """
+    from openjarvis.server.guestbook import (
+        MAX_MESSAGE_LENGTH,
+        MAX_NAME_LENGTH,
+        strip_html,
+    )
+    from openjarvis.server.roomchat import (
+        TERRY_NAME,
+        add_guest_entry,
+        add_terry_entry,
+        fallback_reply,
+        recent_entries,
+    )
+
+    name = strip_html(req.name or "")
+    message = strip_html(req.message or "")
+    if not name or not message:
+        raise HTTPException(
+            status_code=400, detail="name and message are required"
+        )
+    if len(name) > MAX_NAME_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"name must be {MAX_NAME_LENGTH} characters or fewer",
+        )
+    if len(message) > MAX_MESSAGE_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"message must be {MAX_MESSAGE_LENGTH} characters or fewer",
+        )
+    entry = add_guest_entry(name, message, _rate_limit_client_id(request))
+    if entry is None:
+        raise HTTPException(
+            status_code=429,
+            detail="Please wait a minute between messages",
+        )
+    if name != TERRY_NAME:
+        reply: str | None = None
+        try:
+            reply = await asyncio.wait_for(
+                asyncio.to_thread(
+                    _generate_terry_reply,
+                    request.app.state,
+                    name,
+                    message,
+                    recent_entries(7),
+                ),
+                timeout=_TERRY_REPLY_TIMEOUT_SECONDS,
+            )
+        except Exception:
+            reply = None
+        if not reply:
+            reply = fallback_reply(name, message)
+        add_terry_entry(reply)
+    return entry
+
+
+@router.get("/v1/room-chat")
+async def room_chat_list(limit: int = 30):
+    """List room-chat entries, newest first (no auth required)."""
+    from openjarvis.server.roomchat import list_entries
+
+    return {"entries": list_entries(max(1, min(int(limit), 100)))}
+
+
+@router.post("/v1/room-chat/clear")
+async def room_chat_clear():
+    """Delete all room-chat entries (API key enforced by AuthMiddleware)."""
+    from openjarvis.server.roomchat import clear_entries
+
+    clear_entries()
     return {"status": "ok"}
 
 
