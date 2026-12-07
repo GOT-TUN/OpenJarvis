@@ -1449,10 +1449,12 @@ async def visitors_clear():
 # ---------------------------------------------------------------------------
 # Room chat (Terry's Room conversation log). Reads and writes are
 # unauthenticated — AuthMiddleware exempts the exact collection path —
-# while /clear stays behind the server API key. Storage, sanitising,
-# rate limiting and the canned fallback lines live in
-# openjarvis.server.roomchat; Terry's replies are generated here with
-# the server's chat engine.
+# while /clear and /presence stay behind the server API key. A post
+# that does carry a valid key is Terry himself joining the chat: it is
+# stored as an owner entry and, while he has been seen recently, the
+# AI stand-in below stays silent. Storage, sanitising, rate limiting
+# and the canned fallback lines live in openjarvis.server.roomchat;
+# Terry's AI replies are generated here with the server's chat engine.
 # ---------------------------------------------------------------------------
 
 _TERRY_SYSTEM_PROMPT = (
@@ -1522,6 +1524,30 @@ def _generate_terry_reply(app_state, name: str, message: str, history) -> str | 
         return None
 
 
+def _request_has_valid_api_key(request: Request) -> bool:
+    """True when *request* carries the server's API key.
+
+    Mirrors :class:`AuthMiddleware`'s check (``Authorization: Bearer
+    <key>``, constant-time comparison) for routes that are publicly
+    exempt but treat authenticated callers specially — the room chat's
+    owner posts. When no key is configured at all, auth is disabled
+    server-wide and every caller counts as the owner, exactly as
+    AuthMiddleware lets every caller through.
+    """
+    import os
+
+    from openjarvis.server.auth_middleware import _api_keys_match
+
+    expected = getattr(request.app.state, "api_key", "") or os.environ.get(
+        "OPENJARVIS_API_KEY", ""
+    )
+    if not expected:
+        return True
+    auth = request.headers.get("Authorization", "")
+    scheme, _, token = auth.partition(" ")
+    return scheme.lower() == "bearer" and _api_keys_match(token, expected)
+
+
 @router.post("/v1/room-chat")
 async def room_chat_add(req: RoomChatPostRequest, request: Request):
     """Post a room-chat message (no auth required).
@@ -1529,6 +1555,12 @@ async def room_chat_add(req: RoomChatPostRequest, request: Request):
     Terry answers each guest post with exactly one reply entry of his
     own; if the model is unavailable a canned greeting is used, so the
     post itself never fails for model reasons.
+
+    A post carrying a valid API key is the owner himself: the name is
+    forced to Terry's, the entry is flagged ``owner``, his presence is
+    refreshed, and no AI reply is generated. While the owner has been
+    seen within the last 15 minutes, guest posts get no AI reply
+    either — the real Terry is in the room.
     """
     from openjarvis.server.guestbook import (
         MAX_MESSAGE_LENGTH,
@@ -1538,14 +1570,26 @@ async def room_chat_add(req: RoomChatPostRequest, request: Request):
     from openjarvis.server.roomchat import (
         TERRY_NAME,
         add_guest_entry,
+        add_owner_entry,
         add_terry_entry,
         fallback_reply,
+        owner_recently_present,
         recent_entries,
     )
 
-    name = strip_html(req.name or "")
     message = strip_html(req.message or "")
-    if not name or not message:
+    if not message:
+        raise HTTPException(status_code=400, detail="message is required")
+    if len(message) > MAX_MESSAGE_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"message must be {MAX_MESSAGE_LENGTH} characters or fewer",
+        )
+    if _request_has_valid_api_key(request):
+        return add_owner_entry(message)
+
+    name = strip_html(req.name or "")
+    if not name:
         raise HTTPException(
             status_code=400, detail="name and message are required"
         )
@@ -1554,18 +1598,13 @@ async def room_chat_add(req: RoomChatPostRequest, request: Request):
             status_code=400,
             detail=f"name must be {MAX_NAME_LENGTH} characters or fewer",
         )
-    if len(message) > MAX_MESSAGE_LENGTH:
-        raise HTTPException(
-            status_code=400,
-            detail=f"message must be {MAX_MESSAGE_LENGTH} characters or fewer",
-        )
     entry = add_guest_entry(name, message, _rate_limit_client_id(request))
     if entry is None:
         raise HTTPException(
             status_code=429,
             detail="Please wait a minute between messages",
         )
-    if name != TERRY_NAME:
+    if name != TERRY_NAME and not owner_recently_present():
         reply: str | None = None
         try:
             reply = await asyncio.wait_for(
@@ -1588,15 +1627,34 @@ async def room_chat_add(req: RoomChatPostRequest, request: Request):
 
 @router.get("/v1/room-chat")
 async def room_chat_list(limit: int = 30):
-    """List room-chat entries, newest first (no auth required)."""
-    from openjarvis.server.roomchat import list_entries
+    """List room-chat entries, newest first (no auth required).
 
-    return {"entries": list_entries(max(1, min(int(limit), 100)))}
+    ``owner_online`` reports whether the owner himself has been seen
+    in the room within the last few minutes.
+    """
+    from openjarvis.server.roomchat import list_entries, owner_online
+
+    return {
+        "entries": list_entries(max(1, min(int(limit), 100))),
+        "owner_online": owner_online(),
+    }
+
+
+@router.post("/v1/room-chat/presence")
+async def room_chat_presence():
+    """Owner heartbeat: record that Terry himself is in the room
+    (API key enforced by AuthMiddleware — this sub-path is not one of
+    the exempt collection paths)."""
+    from openjarvis.server.roomchat import owner_online, touch_owner
+
+    touch_owner()
+    return {"status": "ok", "owner_online": owner_online()}
 
 
 @router.post("/v1/room-chat/clear")
 async def room_chat_clear():
-    """Delete all room-chat entries (API key enforced by AuthMiddleware)."""
+    """Delete all room-chat entries and reset the owner's presence
+    (API key enforced by AuthMiddleware)."""
     from openjarvis.server.roomchat import clear_entries
 
     clear_entries()

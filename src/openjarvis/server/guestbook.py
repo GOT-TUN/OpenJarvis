@@ -135,6 +135,7 @@ def _is_public_room_path(path: str) -> bool:
             "/v1/visitors",
             "/v1/room-chat",
             "/v1/room-chat/clear",
+            "/v1/room-chat/presence",
         )
         or path.startswith("/v1/visitors/")
     )

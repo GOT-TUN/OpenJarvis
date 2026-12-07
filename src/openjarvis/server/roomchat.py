@@ -9,6 +9,14 @@ requires the server API key (enforced by :class:`AuthMiddleware` —
 only the exact collection path is exempted there, never
 ``/v1/room-chat/clear``).
 
+Terry himself can also join the chat: a post carrying the server API
+key is stored as an owner entry (``owner: true``, name forced to
+Terry's) and refreshes his presence timestamp, as does the key-only
+``/v1/room-chat/presence`` heartbeat. While the owner has been seen
+recently the AI stand-in stays silent — the real Terry is in the
+room — and the list endpoint reports whether he is currently online.
+Presence is memory-only; it never touches the disk mirror.
+
 Entries live in memory and are mirrored to ``roomchat.json`` under
 the OpenJarvis data dir on every change. Persistence is best-effort:
 on hosts with an ephemeral filesystem (e.g. Render's free plan) the
@@ -34,12 +42,17 @@ logger = logging.getLogger(__name__)
 TERRY_NAME = "テリー"
 MAX_ENTRIES = 500
 RATE_LIMIT_SECONDS = 60.0
+# The owner counts as "online" when seen within this window, and the
+# AI stand-in stays silent while he was seen within the wider one.
+OWNER_ONLINE_SECONDS = 180.0
+OWNER_AI_SUPPRESS_SECONDS = 900.0
 
 _JAPANESE_RE = re.compile(r"[぀-ヿ㐀-鿿]")
 
 _lock = threading.Lock()
 _entries: list[dict] | None = None
 _last_post_at: dict[str, float] = {}
+_owner_last_seen: float | None = None
 
 _FALLBACK_LINES_JA = (
     "{name}さん、きてくれてありがとう！ゆっくりしていってね。",
@@ -78,16 +91,19 @@ def _load_locked() -> list[dict]:
         try:
             data = json.loads(_storage_path().read_text(encoding="utf-8"))
             if isinstance(data, list):
-                entries = [
-                    {
+                entries = []
+                for e in data:
+                    if not isinstance(e, dict):
+                        continue
+                    entry = {
                         "id": str(e.get("id", "")),
                         "name": str(e.get("name", "")),
                         "message": str(e.get("message", "")),
                         "ts": str(e.get("ts", "")),
                     }
-                    for e in data
-                    if isinstance(e, dict)
-                ]
+                    if e.get("owner"):
+                        entry["owner"] = True
+                    entries.append(entry)
         except FileNotFoundError:
             entries = []
         except Exception:
@@ -113,13 +129,15 @@ def _save_locked() -> None:
         logger.debug("Room chat save failed", exc_info=True)
 
 
-def _append_locked(name: str, message: str) -> dict:
+def _append_locked(name: str, message: str, owner: bool = False) -> dict:
     entry = {
         "id": uuid.uuid4().hex[:16],
         "name": name,
         "message": message,
         "ts": datetime.now(timezone.utc).isoformat().replace("+00:00", "Z"),
     }
+    if owner:
+        entry["owner"] = True
     entries = _load_locked()
     entries.append(entry)
     del entries[:-MAX_ENTRIES]
@@ -158,8 +176,48 @@ def add_terry_entry(message: str) -> dict:
         return _append_locked(TERRY_NAME, strip_html(message))
 
 
+def touch_owner() -> None:
+    """Record that the owner (the real Terry) was just seen in the room."""
+    global _owner_last_seen
+    with _lock:
+        _owner_last_seen = time.time()
+
+
+def owner_last_seen() -> float | None:
+    """Epoch seconds of the owner's last post or heartbeat, if any."""
+    with _lock:
+        return _owner_last_seen
+
+
+def owner_online() -> bool:
+    """True when the owner was seen within ``OWNER_ONLINE_SECONDS``."""
+    seen = owner_last_seen()
+    return seen is not None and time.time() - seen < OWNER_ONLINE_SECONDS
+
+
+def owner_recently_present() -> bool:
+    """True while the AI stand-in must stay silent: the owner was seen
+    within ``OWNER_AI_SUPPRESS_SECONDS``."""
+    seen = owner_last_seen()
+    return (
+        seen is not None and time.time() - seen < OWNER_AI_SUPPRESS_SECONDS
+    )
+
+
+def add_owner_entry(message: str) -> dict:
+    """Append a post from the owner himself: name forced to Terry's,
+    flagged ``owner``, never rate-limited, and refreshes his presence."""
+    global _owner_last_seen
+    with _lock:
+        _owner_last_seen = time.time()
+        return _append_locked(TERRY_NAME, strip_html(message), owner=True)
+
+
 def clear_entries() -> None:
-    """Delete every entry (memory and disk mirror)."""
+    """Delete every entry (memory and disk mirror) and reset the
+    owner's presence."""
+    global _owner_last_seen
     with _lock:
         _load_locked().clear()
         _save_locked()
+        _owner_last_seen = None
