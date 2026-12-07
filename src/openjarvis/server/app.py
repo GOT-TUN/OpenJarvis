@@ -523,6 +523,13 @@ def create_app(
         allow_headers=["*"],
     )
 
+    # The public guestbook (Terry's Room) is callable from any origin,
+    # unlike the rest of the API. Registered after CORS so it runs
+    # outermost and can answer guestbook preflights itself.
+    from openjarvis.server.guestbook import GuestbookCORSMiddleware
+
+    app.add_middleware(GuestbookCORSMiddleware)
+
     # Mount webhook routes (always — SendBlue may be configured dynamically)
     if webhook_config:
         try:

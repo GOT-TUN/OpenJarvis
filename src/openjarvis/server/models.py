@@ -40,6 +40,11 @@ class ImageGenerateRequest(BaseModel):
     height: int = 1024
 
 
+class GuestbookPostRequest(BaseModel):
+    name: str
+    message: str
+
+
 # ---------------------------------------------------------------------------
 # Response models
 # ---------------------------------------------------------------------------

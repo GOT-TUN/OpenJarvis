@@ -27,6 +27,7 @@ from openjarvis.server.models import (
     ChoiceMessage,
     ComplexityInfo,
     DeltaMessage,
+    GuestbookPostRequest,
     ImageGenerateRequest,
     ModelListResponse,
     ModelObject,
@@ -1282,6 +1283,79 @@ async def generate_image(req: ImageGenerateRequest, request: Request):
         "image": f"data:{mime};base64,{base64.b64encode(image_bytes).decode()}",
         "prompt_en": prompt_en,
     }
+
+
+# ---------------------------------------------------------------------------
+# Public guestbook (Terry's Room visitor book). Reads and writes are
+# unauthenticated — AuthMiddleware exempts the exact collection path —
+# while /clear stays behind the server API key. Storage, sanitising,
+# rate limiting and the all-origins CORS middleware live in
+# openjarvis.server.guestbook.
+# ---------------------------------------------------------------------------
+
+
+def _guestbook_client_id(request: Request) -> str:
+    """Best-effort client identity for guestbook rate limiting.
+
+    Behind a proxy (e.g. Render) every request shares the proxy's
+    address, so prefer the first X-Forwarded-For hop when present.
+    """
+    forwarded = request.headers.get("x-forwarded-for", "")
+    if forwarded:
+        return forwarded.split(",")[0].strip()
+    return request.client.host if request.client else "unknown"
+
+
+@router.post("/v1/guestbook")
+async def guestbook_add(req: GuestbookPostRequest, request: Request):
+    """Leave a message in the public guestbook (no auth required)."""
+    from openjarvis.server.guestbook import (
+        MAX_MESSAGE_LENGTH,
+        MAX_NAME_LENGTH,
+        add_entry,
+        strip_html,
+    )
+
+    name = strip_html(req.name or "")
+    message = strip_html(req.message or "")
+    if not name or not message:
+        raise HTTPException(
+            status_code=400, detail="name and message are required"
+        )
+    if len(name) > MAX_NAME_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"name must be {MAX_NAME_LENGTH} characters or fewer",
+        )
+    if len(message) > MAX_MESSAGE_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"message must be {MAX_MESSAGE_LENGTH} characters or fewer",
+        )
+    entry = add_entry(name, message, _guestbook_client_id(request))
+    if entry is None:
+        raise HTTPException(
+            status_code=429,
+            detail="Please wait a minute between messages",
+        )
+    return entry
+
+
+@router.get("/v1/guestbook")
+async def guestbook_list(limit: int = 30):
+    """List guestbook entries, newest first (no auth required)."""
+    from openjarvis.server.guestbook import list_entries
+
+    return {"entries": list_entries(max(1, min(int(limit), 100)))}
+
+
+@router.post("/v1/guestbook/clear")
+async def guestbook_clear():
+    """Delete all guestbook entries (API key enforced by AuthMiddleware)."""
+    from openjarvis.server.guestbook import clear_entries
+
+    clear_entries()
+    return {"status": "ok"}
 
 
 @router.get("/v1/models")
