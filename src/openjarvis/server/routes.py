@@ -29,6 +29,7 @@ from openjarvis.server.models import (
     DeltaMessage,
     GuestbookPostRequest,
     ImageGenerateRequest,
+    LobbyPostRequest,
     RoomChatPostRequest,
     VisitorPostRequest,
     ModelListResponse,
@@ -1656,6 +1657,87 @@ async def room_chat_clear():
     """Delete all room-chat entries and reset the owner's presence
     (API key enforced by AuthMiddleware)."""
     from openjarvis.server.roomchat import clear_entries
+
+    clear_entries()
+    return {"status": "ok"}
+
+
+# ---------------------------------------------------------------------------
+# Lobby (Terry's Room plaza — a shared chat across rooms). Reads and
+# writes are unauthenticated — AuthMiddleware exempts the exact
+# collection path — while /clear stays behind the server API key.
+# Participants post under their room name plus their Instagram handle;
+# the handle links to their Instagram profile, so Instagram is the
+# identity and entry point. There is deliberately no AI host here:
+# this is a place for humans to talk to each other. A post that does
+# carry a valid key is Terry himself: stored as an owner entry with
+# his name forced. Storage, sanitising and rate limiting live in
+# openjarvis.server.lobby.
+# ---------------------------------------------------------------------------
+
+
+@router.post("/v1/lobby")
+async def lobby_add(req: LobbyPostRequest, request: Request):
+    """Post a lobby message (no auth required).
+
+    A post carrying a valid API key is Terry himself: the name is
+    forced to Terry's and the entry is flagged ``owner``.
+    """
+    from openjarvis.server.guestbook import (
+        MAX_MESSAGE_LENGTH,
+        MAX_NAME_LENGTH,
+        strip_html,
+    )
+    from openjarvis.server.lobby import (
+        add_guest_entry,
+        add_owner_entry,
+        sanitize_ig,
+    )
+
+    text = strip_html(req.text or "")
+    if not text:
+        raise HTTPException(status_code=400, detail="text is required")
+    if len(text) > MAX_MESSAGE_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"text must be {MAX_MESSAGE_LENGTH} characters or fewer",
+        )
+    ig = sanitize_ig(req.ig or "")
+    if _request_has_valid_api_key(request):
+        return add_owner_entry(ig, text)
+
+    name = strip_html(req.name or "")
+    if not name:
+        raise HTTPException(
+            status_code=400, detail="name and text are required"
+        )
+    if len(name) > MAX_NAME_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=f"name must be {MAX_NAME_LENGTH} characters or fewer",
+        )
+    entry = add_guest_entry(name, ig, text, _rate_limit_client_id(request))
+    if entry is None:
+        raise HTTPException(
+            status_code=429,
+            detail="Please wait a minute between messages",
+        )
+    return entry
+
+
+@router.get("/v1/lobby")
+async def lobby_list(limit: int = 30):
+    """List lobby entries (no auth required): the latest *limit*
+    entries in chronological order, oldest first."""
+    from openjarvis.server.lobby import list_entries
+
+    return {"entries": list_entries(max(1, min(int(limit), 100)))}
+
+
+@router.post("/v1/lobby/clear")
+async def lobby_clear():
+    """Delete all lobby entries (API key enforced by AuthMiddleware)."""
+    from openjarvis.server.lobby import clear_entries
 
     clear_entries()
     return {"status": "ok"}

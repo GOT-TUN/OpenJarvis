@@ -55,6 +55,12 @@ class RoomChatPostRequest(BaseModel):
     message: str
 
 
+class LobbyPostRequest(BaseModel):
+    name: str
+    ig: str = ""
+    text: str
+
+
 # ---------------------------------------------------------------------------
 # Response models
 # ---------------------------------------------------------------------------

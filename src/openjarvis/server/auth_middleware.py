@@ -33,9 +33,9 @@ class AuthMiddleware(BaseHTTPMiddleware):
     Webhook routes and health checks are exempt — they use
     per-channel signature verification instead. The public room
     endpoints (``GET``/``POST /v1/guestbook``, ``GET``/``POST
-    /v1/visitors``, ``GET /v1/visitors/{id}/image`` and
-    ``GET``/``POST /v1/room-chat``) are exempt as well; their
-    ``/clear`` sub-paths and visitor deletion are not.
+    /v1/visitors``, ``GET /v1/visitors/{id}/image``, ``GET``/``POST
+    /v1/room-chat`` and ``GET``/``POST /v1/lobby``) are exempt as
+    well; their ``/clear`` sub-paths and visitor deletion are not.
     """
 
     def __init__(self, app, api_key: str = "") -> None:  # noqa: ANN001
@@ -70,8 +70,8 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
     @staticmethod
     def _is_public_room_request(request: Request) -> bool:
-        """The Terry's Room guestbook, visitor and room-chat endpoints
-        are public.
+        """The Terry's Room guestbook, visitor, room-chat and lobby
+        endpoints are public.
 
         Only the exact collection paths are exempt, and only for GET
         and POST, plus the visitor image download (GET). The ``/clear``
@@ -80,7 +80,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
         """
         path = request.url.path
         method = request.method
-        if path in ("/v1/guestbook", "/v1/visitors", "/v1/room-chat"):
+        if path in ("/v1/guestbook", "/v1/visitors", "/v1/room-chat", "/v1/lobby"):
             return method in ("GET", "POST")
         return (
             method == "GET"
